@@ -11,6 +11,7 @@
 - Correos visibles, indicios de listados de directorio y archivos potencialmente sensibles que aparezcan enlazados.
 - `robots.txt` y URLs anunciadas en sitemaps del mismo host.
 - Direcciones DNS, registros CNAME/NS/MX/TXT/CAA cuando está disponible `dig`, y datos básicos del certificado TLS.
+- IP del dominio separadas de las IP halladas en metadatos; ubicación aproximada de las IP públicas consultada por HTTPS a [ipapi.co](https://ipapi.co/api/). Si hay CDN, puede corresponder a un nodo del proveedor.
 - Cabeceras HTTP, atributos de cookies e indicios de CDN o proxy.
 - Tecnologías detectadas con Wappalyzer Next en modo completo, con categoría, versión y confianza cuando están disponibles.
 
@@ -53,7 +54,7 @@ python3 meta4iseg.py
 
 Evita ejecutarlo como `root`: si lo haces, sus dependencias se instalarán en `/root` y la carpeta de resultados quedará con propietario `root`.
 
-Al iniciarse, Meta4iseg intenta instalar **Wappalyzer Next** en `~/.cache/meta4iseg/venv` si no lo encuentra. Si Wappalyzer ya está instalado con `pipx`, comprueba igualmente que exista el Chromium de **ese mismo entorno** y lo descarga si falta. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja una explicación breve, sin trazas técnicas extensas.
+Al iniciarse, Meta4iseg intenta instalar **Wappalyzer Next** en `~/.cache/meta4iseg/venv` si no lo encuentra. Si Wappalyzer ya está instalado con `pipx`, comprueba igualmente que exista el Chromium de **ese mismo entorno** y lo descarga si falta. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si el navegador falla, prueba la detección HTTP de Wappalyzer. El informe indica qué modo se utilizó y resume los fallos sin trazas técnicas extensas.
 
 Si Chromium no se puede instalar automáticamente en una instalación `pipx`, ejecútalo como usuario `kali`:
 
@@ -71,7 +72,7 @@ Con preguntas interactivas:
 python3 meta4iseg.py
 ```
 
-El script te recuerda activar Proton VPN, espera a que confirmes y te pide la URL. **No conecta ni comprueba la VPN automáticamente.** Al finalizar muestra el número de archivos por categoría y de correos encontrados, y pregunta si quieres abrir el informe.
+El script te recuerda activar Proton VPN, espera a que confirmes y te pide la URL. **No conecta ni comprueba la VPN automáticamente.** Al finalizar muestra el número de archivos por categoría y de correos encontrados, y pregunta si quieres abrir el informe; **Sí es la opción por defecto**.
 
 Durante el análisis, un indicador animado muestra la fase actual y los segundos transcurridos. La detección completa con Wappalyzer puede tardar hasta 120 segundos; si falla, el script continúa con el rastreo y deja el motivo en el informe y en el resumen final.
 
@@ -93,7 +94,7 @@ datos/
 <sitio>_informe.html
 ```
 
-El HTML incluye enlaces para abrir o descargar las copias y los datos exportados. Conserva toda la carpeta del proyecto al trasladar el resultado.
+El HTML incluye enlaces para abrir o descargar las copias y los datos exportados. Conserva toda la carpeta del proyecto al trasladar el resultado. La sección GPS solo puede mostrar coordenadas de archivos realmente descargados; si una imagen se sirve desde otro host o no contiene GPS, no aparecerá allí. Meta4iseg reconoce también varios atributos de carga diferida de imágenes.
 
 | Opción | Valor inicial | Descripción |
 | --- | ---: | --- |
@@ -108,6 +109,8 @@ El HTML incluye enlaces para abrir o descargar las copias y los datos exportados
 | `--insecure` | desactivado | Omite la validación TLS del rastreador solo para diagnóstico |
 
 Si aparece `CERTIFICATE_VERIFY_FAILED`, comprueba la fecha/hora de Kali y actualiza `ca-certificates`. Cuando la red usa una CA propia, pasa `--ca-bundle /ruta/ca.pem`. En modo interactivo, el script te preguntará si quieres continuar el rastreo sin validar TLS para ese análisis. También puedes usar `--insecure` explícitamente. Wappalyzer puede seguir rechazando el certificado; la validación TLS sigue activada por defecto.
+
+La tabla de cabeceras resalta en rojo un valor `Expires` con fecha pasada. Cuando también hay `Cache-Control: no-cache`, explica que esa fecha puede ser intencionada y no supone por sí sola una vulnerabilidad.
 
 ## Alcance y límites
 

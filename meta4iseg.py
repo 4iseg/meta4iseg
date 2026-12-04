@@ -19,11 +19,13 @@ import time
 import venv
 import zipfile
 from collections import deque
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit, unquote
-from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree as ET
 
@@ -102,10 +104,11 @@ class Links(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        for key in (("href",) if tag in ("a", "link") else ("src", "srcset") if tag in ("img", "video", "audio", "source") else ()):
+        keys = ("href",) if tag in ("a", "link") else ("src", "srcset", "data-src", "data-original", "data-lazy-src", "data-srcset", "poster") if tag in ("img", "video", "audio", "source") else ("content",) if tag == "meta" and values.get("property", "").lower() in ("og:image", "og:video") else ()
+        for key in keys:
             value = values.get(key)
             if value:
-                if key == "srcset":
+                if key in ("srcset", "data-srcset"):
                     self.urls.extend(part.strip().split()[0] for part in value.split(",") if part.strip())
                 else:
                     self.urls.append(value)
@@ -159,14 +162,37 @@ def highlights(data):
         if any(word in name for word in ("author", "creator", "lastmodifiedby", "owner", "username", "artist")):
             if isinstance(value, (str, int)) and str(value).strip():
                 users.add(str(value).strip())
-    lat, lon = data.get("GPSLatitude"), data.get("GPSLongitude")
-    gps = None
-    try:
-        if lat is not None and lon is not None and -90 <= float(lat) <= 90 and -180 <= float(lon) <= 180:
-            gps = (float(lat), float(lon))
-    except (TypeError, ValueError):
-        pass
+    fields = {key.rsplit(":", 1)[-1].lower().replace("_", ""): value for key, value in data.items()}
+    lat = parse_coordinate(fields.get("gpslatitude"), fields.get("gpslatituderef"))
+    lon = parse_coordinate(fields.get("gpslongitude"), fields.get("gpslongituderef"))
+    if lat is None or lon is None:
+        position = fields.get("gpsposition") or fields.get("gpscoordinates")
+        if isinstance(position, str):
+            parts = position.split(",", 1) if "," in position else position.split()
+            if len(parts) == 2:
+                lat, lon = parse_coordinate(parts[0]), parse_coordinate(parts[1])
+    gps = (lat, lon) if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 else None
     return {"users": sorted(users), "gps": gps}
+
+
+def parse_coordinate(value, reference=None):
+    if value is None:
+        return None
+    try:
+        coordinate = float(value)
+    except (TypeError, ValueError):
+        numbers = re.findall(r"\d+(?:\.\d+)?", str(value))
+        if not numbers:
+            return None
+        coordinate = float(numbers[0])
+        if len(numbers) > 1:
+            coordinate += float(numbers[1]) / 60
+        if len(numbers) > 2:
+            coordinate += float(numbers[2]) / 3600
+    direction = str(reference or value).upper().strip()
+    if direction.endswith(("S", "W")):
+        coordinate = -abs(coordinate)
+    return coordinate
 
 
 def parse_robots(raw):
@@ -179,8 +205,7 @@ def parse_robots(raw):
     return directives
 
 
-def proxy_signals(headers):
-    server = headers.get("server", "")
+def proxy_signals(headers, cnames=()):
     checks = (("Cloudflare", "cf-ray", None), ("Cloudflare", "server", "cloudflare"),
               ("Akamai", "x-akamai-transformed", None), ("Akamai", "server", "akamai"),
               ("Fastly", "x-served-by", "cache-"), ("Sucuri", "x-sucuri-id", None),
@@ -190,6 +215,13 @@ def proxy_signals(headers):
         value = headers.get(key, "")
         if value and (needle is None or needle in value.lower()):
             found.append({"provider": provider, "evidence": f"{key}: {value}"})
+    for cname in cnames:
+        lower = cname.lower()
+        for provider, marker in (("Cloudflare", "cloudflare"), ("CloudFront", "cloudfront"),
+                                 ("Akamai", "akamai"), ("Fastly", "fastly"),
+                                 ("Sucuri", "sucuri"), ("Imperva", "imperva")):
+            if marker in lower:
+                found.append({"provider": provider, "evidence": f"CNAME: {cname}"})
     return found
 
 
@@ -260,17 +292,27 @@ def readable_wappalyzer_error(raw):
     return "Wappalyzer no completó la detección de tecnologías; revisa su instalación y vuelve a intentarlo."
 
 
-def run_wappalyzer(url, executable):
+def run_wappalyzer(url, executable, full=True):
     if not executable:
         return {"error": "Wappalyzer no está disponible", "technologies": {}}
     try:
-        result = subprocess.run([executable, "-i", url, "--scan-type", "full", "-w", "1",
-                                 "-t", "30", "-oJ"], capture_output=True, text=True, timeout=120)
-        if result.returncode:
-            return {"error": readable_wappalyzer_error(result.stderr), "technologies": {}}
-        data = json.loads(result.stdout)
+        full_error = None
+        if full:
+            result = subprocess.run([executable, "-i", url, "--scan-type", "full", "-w", "1",
+                                     "-t", "30", "-oJ"], capture_output=True, text=True, timeout=120)
+            if result.returncode == 0:
+                data = json.loads(result.stdout)
+                technologies = data.get(url, data) if isinstance(data, dict) else {}
+                return {"technologies": technologies if isinstance(technologies, dict) else {}, "error": None, "note": None}
+            full_error = readable_wappalyzer_error(result.stderr)
+        fallback = subprocess.run([executable, "-i", url, "--scan-type", "balanced", "-w", "1",
+                                   "-t", "15", "-oJ"], capture_output=True, text=True, timeout=60)
+        if fallback.returncode:
+            return {"error": full_error or readable_wappalyzer_error(fallback.stderr), "technologies": {}}
+        data = json.loads(fallback.stdout)
         technologies = data.get(url, data) if isinstance(data, dict) else {}
-        return {"technologies": technologies if isinstance(technologies, dict) else {}, "error": None}
+        return {"technologies": technologies if isinstance(technologies, dict) else {}, "error": None,
+                "note": "Se usó la detección HTTP de Wappalyzer porque Chromium no completó el análisis; puede identificar menos tecnologías."}
     except subprocess.TimeoutExpired:
         return {"error": "Wappalyzer tardó más de 120 segundos; la detección se omitió y el rastreo continuó.", "technologies": {}}
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -314,13 +356,20 @@ def dns_tls_info(url):
     except OSError as exc:
         info["errors"].append(f"DNS: {exc}")
     if shutil.which("dig"):
-        for kind in ("CNAME", "NS", "MX", "TXT", "CAA"):
+        for kind in ("A", "AAAA", "CNAME", "NS", "MX", "TXT", "CAA"):
             try:
                 result = subprocess.run(["dig", "+short", parts.hostname, kind], capture_output=True,
                                         text=True, timeout=8)
                 info["records"][kind] = result.stdout.splitlines()[:30] if result.returncode == 0 else []
             except (OSError, subprocess.SubprocessError):
                 info["records"][kind] = []
+        for kind in ("A", "AAAA"):
+            for value in info["records"].get(kind, []):
+                try:
+                    info["addresses"].append(str(ipaddress.ip_address(value.strip())))
+                except ValueError:
+                    pass
+        info["addresses"] = sorted(set(info["addresses"]))
     if parts.scheme == "https":
         try:
             context = ssl.create_default_context()
@@ -333,6 +382,50 @@ def dns_tls_info(url):
         except (OSError, ssl.SSLError) as exc:
             info["errors"].append(f"TLS: {exc}")
     return info
+
+
+def geolocate_ips(addresses):
+    result = []
+    for raw in addresses[:10]:
+        try:
+            address = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        item = {"ip": str(address), "location": None, "error": None}
+        if not address.is_global:
+            item["error"] = "Dirección no pública; no se consulta geolocalización externa."
+        else:
+            try:
+                request = Request(f"https://ipapi.co/{address}/json/", headers={"User-Agent": USER_AGENT})
+                with urlopen(request, timeout=7) as response:
+                    data = json.loads(response.read(20_001))
+                if not isinstance(data, dict) or data.get("error"):
+                    item["error"] = "El servicio de geolocalización no devolvió una ubicación."
+                else:
+                    item["location"] = {key: data.get(key) for key in
+                                        ("country_name", "region", "city", "latitude", "longitude", "org", "asn")}
+            except (OSError, TimeoutError, ValueError, json.JSONDecodeError):
+                item["error"] = "No se pudo consultar la ubicación aproximada de esta IP."
+        result.append(item)
+    return result
+
+
+def expires_status(headers):
+    value = headers.get("expires")
+    if not value:
+        return None
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=timezone.utc)
+        if date >= datetime.now(timezone.utc):
+            return None
+        no_cache = "no-cache" in headers.get("cache-control", "").lower() or "no-store" in headers.get("cache-control", "").lower()
+        return (f"Fecha de expiración pasada ({date.year}). " +
+                ("Junto con Cache-Control, parece una instrucción intencionada para no reutilizar la respuesta sin comprobarla."
+                 if no_cache else "Conviene revisar si la política de caché es la prevista."))
+    except (TypeError, ValueError, OverflowError):
+        return "La fecha de Expires no se pudo interpretar; revisa su formato."
 
 
 def cookie_flags(headers):
@@ -352,6 +445,10 @@ def summarize_findings(report):
     def add(area, evidence, action, confidence="alta"):
         findings.append({"area": area, "evidence": evidence, "action": action, "confidence": confidence})
     headers = report["http_headers"]
+    expiry_note = expires_status(headers)
+    if expiry_note:
+        add("Caché HTTP", f"Expires: {headers.get('expires')}. {expiry_note}",
+            "Confirmar que la política de caché es intencionada; una fecha pasada no es por sí sola una vulnerabilidad.")
     if report["start_url"].startswith("https://"):
         for name, action in (("strict-transport-security", "Configurar HSTS tras verificar el uso de HTTPS en todos los subdominios afectados."),
                              ("content-security-policy", "Definir una política CSP adaptada a los recursos legítimos."),
@@ -391,12 +488,29 @@ def render_html(report, target):
     def pills(values, empty="Sin datos"):
         return " ".join(f"<span class='pill'>{esc(value)}</span>" for value in values) if values else f"<span class='muted'>{empty}</span>"
     sections = []
-    for title, values in (("Usuarios y autores", users), ("IP observadas", ips),
+    target_ips = report["dns_tls"]["addresses"]
+    geo_rows = "".join("<tr><th>" + esc(item["ip"]) + "</th><td>" +
+                       (esc(", ".join(str(item["location"].get(key)) for key in ("city", "region", "country_name")
+                                      if item["location"].get(key))) if item["location"] else esc(item["error"] or "Sin datos")) +
+                       "</td><td>" +
+                       (esc(item["location"].get("org") or "") if item["location"] else "") +
+                       "</td><td>" +
+                       (esc(f"{item['location']['latitude']}, {item['location']['longitude']}")
+                        if item["location"] and item["location"].get("latitude") is not None and item["location"].get("longitude") is not None else "") +
+                       "</td></tr>" for item in report["ip_geolocation"])
+    sections.append("<section><h2>IP del objetivo <small>" + str(len(target_ips)) + "</small></h2><p>" +
+                    pills(target_ips, "No se pudo resolver el dominio desde esta máquina.") +
+                    "</p><table><tr><th>IP</th><th>Ubicación aproximada</th><th>Organización</th><th>Coordenadas aprox.</th></tr>" + geo_rows +
+                    "</table><p class='muted'>Fuente de ubicación: ipapi.co. Si hay CDN o proxy, la ubicación puede corresponder a su nodo y no al servidor original.</p></section>")
+    for title, values in (("Usuarios y autores", users), ("IP halladas en metadatos", ips),
                           ("Redes /24 estimadas", networks), ("Nombres de host", hosts)):
         sections.append(f"<section><h2>{title} <small>{len(values)}</small></h2>{pills(values)}</section>")
     location_rows = "".join(f"<tr><td>{esc(url)}</td><td>{esc(lat)}, {esc(lon)}</td></tr>" for url, (lat, lon) in positions)
+    image_count = sum(file_category(item) == "Fotos e imágenes" for item in files)
     sections.append("<section><h2>Posiciones GPS <small>" + str(len(positions)) +
-                    "</small></h2><table><tr><th>Archivo</th><th>Latitud, longitud</th></tr>" + location_rows + "</table></section>")
+                    "</small></h2><p>Se analizaron " + str(image_count) +
+                    " imágenes descargadas. Solo se muestran coordenadas presentes en sus metadatos o en otros archivos descargados.</p>" +
+                    "<table><tr><th>Archivo</th><th>Latitud, longitud</th></tr>" + location_rows + "</table></section>")
     robots = report["robots"]
     directives = robots.get("directives", [])
     robot_rows = "".join(f"<tr><th>{esc(x['directive'])}</th><td>{esc(x['value'])}</td></tr>" for x in directives)
@@ -404,9 +518,11 @@ def render_html(report, target):
                     "</p><table><tr><th>Directiva</th><th>Valor</th></tr>" + robot_rows +
                     "</table><details><summary>Texto completo</summary><pre>" + esc(robots.get("raw", "")) + "</pre></details></section>")
     signals = report["proxy_signals"]
-    sections.append("<section><h2>CDN y proxy: indicios en cabeceras</h2><p>" +
-                    (pills([x["provider"] + " · " + x["evidence"] for x in signals]) if signals else "Sin indicios conocidos") +
-                    "</p><p class='muted'>Los indicios no prueban toda la arquitectura de red.</p></section>")
+    sections.append("<section><h2>CDN o proxy</h2><p>" +
+                    ("Se encontraron señales de: " + pills([x["provider"] for x in signals]) if signals else
+                     "No se identificó un proveedor CDN o proxy en las cabeceras y CNAME observados. Puede existir uno aunque no deje estas señales.") +
+                    "</p>" + ("<p><b>Evidencia:</b> " + pills([x["evidence"] for x in signals]) + "</p>" if signals else "") +
+                    "<p class='muted'>Esta comprobación no revela necesariamente la ubicación ni la IP del servidor original.</p></section>")
     wapp = report["wappalyzer"]
     tech_rows = "".join("<tr><th>" + esc(name) + "</th><td>" + esc(", ".join(info.get("categories", []))) +
                         "</td><td>" + esc(info.get("version", "")) + "</td><td>" + esc(info.get("confidence", "")) +
@@ -415,6 +531,7 @@ def render_html(report, target):
                     ("<div class='notice'><b>Detección no disponible</b><p>" + esc(wapp["error"]) +
                      "</p><p>El resto del inventario se ha generado igualmente.</p></div>" if wapp.get("error") else
                      "<p class='muted'>Las tecnologías son indicios detectados por Wappalyzer; revisa la confianza antes de sacar conclusiones.</p>") +
+                    ("<p class='notice'>" + esc(wapp["note"]) + "</p>" if wapp.get("note") else "") +
                     "<table><tr><th>Tecnología</th><th>Categoría</th><th>Versión</th><th>Confianza</th></tr>" +
                     tech_rows + "</table></section>")
     dns = report["dns_tls"]
@@ -422,7 +539,10 @@ def render_html(report, target):
     tls_rows = "".join(f"<tr><th>{esc(key)}</th><td>{esc(value)}</td></tr>" for key, value in dns["tls"].items())
     sections.append("<section><h2>DNS y TLS</h2><p><b>Direcciones resueltas:</b> " + pills(dns["addresses"]) +
                     "</p><table>" + dns_rows + tls_rows + "</table><p>" + pills(dns["errors"]) + "</p></section>")
-    header_rows = "".join(f"<tr><th>{esc(key)}</th><td>{esc(value)}</td></tr>" for key, value in sorted(report["http_headers"].items()))
+    expiry_note = expires_status(report["http_headers"])
+    header_rows = "".join(f"<tr{' class=\'alert\'' if key == 'expires' and expiry_note else ''}><th>{esc(key)}</th><td>{esc(value)}" +
+                          ("<br><b>Atención:</b> " + esc(expiry_note) if key == "expires" and expiry_note else "") +
+                          "</td></tr>" for key, value in sorted(report["http_headers"].items()))
     cookie_rows = "".join(f"<tr><th>{esc(x['name'])}</th><td>Secure: {esc(x['secure'])} · HttpOnly: {esc(x['httponly'])} · SameSite: {esc(x['samesite'])}</td></tr>" for x in report["cookies"])
     sections.append("<section><h2>Cabeceras y cookies</h2><table>" + header_rows + cookie_rows + "</table></section>")
     for title, values in (("Correos publicados", report["emails"]),
@@ -447,10 +567,10 @@ def render_html(report, target):
                        f"<table><tr><th>Metadato</th><th>Valor</th></tr>{rows}</table></details>")
     page_list = "".join(f"<li>{esc(url)}</li>" for url in report["pages"])
     error_list = "".join(f"<li>{esc(e['url'])}: {esc(e['error'])}</li>" for e in report["errors"])
-    css = "body{font:15px system-ui;margin:0 auto;max-width:1100px;padding:24px;color:#18212b;background:#f7f9fc}h1{margin-bottom:4px}section,details{background:white;border:1px solid #dce3eb;border-radius:9px;padding:16px;margin:12px 0}summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600}small,.muted{color:#667586;font-weight:400}.pill{display:inline-block;background:#e8f1ff;padding:5px 8px;border-radius:20px;margin:3px}.notice{background:#fff7e6;border-left:4px solid #d89500;padding:12px;border-radius:6px}.notice p{margin:6px 0}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:7px;border-bottom:1px solid #e6ebf0;text-align:left;overflow-wrap:anywhere}th{width:30%}code,li,pre{overflow-wrap:anywhere;white-space:pre-wrap}.stats{font-size:1.15em}"
+    css = "body{font:15px system-ui;margin:0 auto;max-width:1100px;padding:24px;color:#18212b;background:#f7f9fc}h1{margin-bottom:4px}section,details{background:white;border:1px solid #dce3eb;border-radius:9px;padding:16px;margin:12px 0}summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600}small,.muted{color:#667586;font-weight:400}.pill{display:inline-block;background:#e8f1ff;padding:5px 8px;border-radius:20px;margin:3px}.notice{background:#fff7e6;border-left:4px solid #d89500;padding:12px;border-radius:6px}.notice p{margin:6px 0}.alert{background:#ffe5e5;color:#8f1d1d}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:7px;border-bottom:1px solid #e6ebf0;text-align:left;overflow-wrap:anywhere}th{width:30%}code,li,pre{overflow-wrap:anywhere;white-space:pre-wrap}.stats{font-size:1.15em}"
     document = ("<!doctype html><html lang='es'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>Meta4iseg · Inventario de exposición web</title><style>{css}</style><main><h1>Meta4iseg · Inventario de exposición web</h1>"
-                f"<p>Sitio: {esc(report['start_url'])}</p><p class='stats'>{len(report['pages'])} páginas · {len(files)} archivos · {len(report['errors'])} incidencias</p>"
+                f"<p>Sitio: {esc(report['start_url'])} · Análisis: {esc(report['generated_at'])}</p><p class='stats'>{len(report['pages'])} páginas · {len(files)} archivos · {len(report['errors'])} incidencias</p>"
                 + "".join(sections) + "<h2>Archivos y metadatos completos</h2>" + "".join(details) +
                 "<section><h2>Páginas visitadas</h2><ul>" + page_list + "</ul></section>" +
                 "<section><h2>Incidencias</h2><ul>" + error_list + "</ul></section></main></html>")
@@ -555,16 +675,21 @@ def main():
     files_dir.mkdir(exist_ok=True)
     queue = deque([(start, 0)])
     seen = set()
-    report = {"start_url": start, "pages": [], "files": [], "errors": [], "robots": robots_info,
+    report = {"start_url": start, "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "pages": [], "files": [], "errors": [], "robots": robots_info,
               "proxy_signals": [], "wappalyzer": {"technologies": {}, "error": "No ejecutado"},
               "dns_tls": dns_tls_info(start), "http_headers": {}, "cookies": [], "emails": [],
-              "exposed_links": [], "directory_listings": [], "sitemap_urls": [], "findings": []}
+              "exposed_links": [], "directory_listings": [], "sitemap_urls": [], "findings": [], "ip_geolocation": []}
+    progress.update("Geolocalizando IP públicas del objetivo")
+    report["ip_geolocation"] = geolocate_ips(report["dns_tls"]["addresses"])
     if robots.can_fetch(USER_AGENT, start):
-        if install_error:
+        if install_error and not wappalyzer_executable:
             report["wappalyzer"]["error"] = install_error
         else:
-            progress.update("Analizando tecnologías con Wappalyzer (hasta 120 s)")
-            report["wappalyzer"] = run_wappalyzer(start, wappalyzer_executable)
+            progress.update("Analizando tecnologías con Wappalyzer" + (" (hasta 120 s)" if not install_error else " por HTTP"))
+            report["wappalyzer"] = run_wappalyzer(start, wappalyzer_executable, full=not install_error)
+            if install_error and report["wappalyzer"].get("error"):
+                report["wappalyzer"]["error"] = install_error
     progress.update("Leyendo sitemaps")
     sitemap_sources = [canonical(urljoin(start, item["value"])) for item in robots_info["directives"]
                        if item["directive"].lower() == "sitemap"]
@@ -606,7 +731,8 @@ def main():
                     report["http_headers"] = {key.lower(): value for key, value in response.headers.items()
                                               if key.lower() != "set-cookie"}
                     report["cookies"] = cookie_flags(response.headers)
-                    report["proxy_signals"] = proxy_signals(report["http_headers"])
+                    report["proxy_signals"] = proxy_signals(
+                        report["http_headers"], report["dns_tls"]["records"].get("CNAME", []))
                 final = canonical(response.geturl())
                 if not final or urlsplit(final).netloc != origin or not robots.can_fetch(USER_AGENT, final):
                     continue
@@ -675,12 +801,15 @@ def main():
     print(f"\nAnálisis terminado: {len(report['pages'])} páginas y {len(report['files'])} archivos descargados.")
     for category, count in counts.items():
         print(f"  {category}: {count}")
+    print(f"  IP del objetivo: {len(report['dns_tls']['addresses'])}")
+    print(f"  IP con ubicación aproximada: {sum(item['location'] is not None for item in report['ip_geolocation'])}")
+    print(f"  Archivos con GPS: {sum(item['highlights']['gps'] is not None for item in report['files'])}")
     print(f"  Correos encontrados: {len(report['emails'])}")
     if report["wappalyzer"].get("error"):
         print(f"  Wappalyzer: {str(report['wappalyzer']['error'])[:240]}")
     print(f"  Incidencias de rastreo: {len(report['errors'])}")
     print(f"Informe HTML: {target}")
-    if sys.stdin.isatty() and input("¿Abrir el informe HTML ahora? [s/N]: ").strip().lower() in ("s", "si", "sí"):
+    if sys.stdin.isatty() and input("¿Abrir el informe HTML ahora? [S/n]: ").strip().lower() in ("", "s", "si", "sí"):
         try:
             subprocess.Popen(["xdg-open", str(target.resolve())], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as exc:
