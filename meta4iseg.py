@@ -33,6 +33,12 @@ USER_AGENT = "Meta4iseg/1.0 (authorized educational inventory)"
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".svg",
               ".mp4", ".mov", ".avi", ".mkv", ".webm", ".mp3", ".wav", ".ogg",
               ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".txt", ".csv", ".zip"}
+FILE_MIME_PREFIXES = ("image/", "video/", "audio/")
+FILE_MIME_TYPES = {"application/pdf", "application/zip", "application/msword",
+                   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                   "application/vnd.ms-excel", "application/vnd.ms-powerpoint", "text/plain", "text/csv"}
 EXPOSURE_EXTENSIONS = {".bak", ".backup", ".old", ".sql", ".env", ".ini", ".conf", ".log", ".pem", ".key"}
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])", re.I)
 
@@ -101,9 +107,22 @@ class Links(HTMLParser):
     def __init__(self):
         super().__init__()
         self.urls = []
+        self.in_style = False
+
+    def handle_endtag(self, tag):
+        if tag == "style":
+            self.in_style = False
+
+    def handle_data(self, data):
+        if self.in_style:
+            self.urls.extend(re.findall(r"url\(\s*['\"]?([^)'\"]+)", data, re.I))
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
+        if tag == "style":
+            self.in_style = True
+        if values.get("style"):
+            self.urls.extend(re.findall(r"url\(\s*['\"]?([^)'\"]+)", values["style"], re.I))
         keys = ("href",) if tag in ("a", "link") else ("src", "srcset", "data-src", "data-original", "data-lazy-src", "data-srcset", "poster") if tag in ("img", "video", "audio", "source") else ("content",) if tag == "meta" and values.get("property", "").lower() in ("og:image", "og:video") else ()
         for key in keys:
             value = values.get(key)
@@ -137,9 +156,15 @@ def office_metadata(path):
 def metadata(path):
     data = office_metadata(path)
     try:
-        result = subprocess.run(["exiftool", "-json", "-n", str(path)], capture_output=True,
-                                text=True, timeout=20, check=True)
-        data.update(json.loads(result.stdout)[0])
+        result = subprocess.run(["exiftool", "-json", "-n", "-G1", "-a", "-u", "-ee", str(path)],
+                                capture_output=True, text=True, timeout=60)
+        if result.stdout.strip():
+            for index, entry in enumerate(json.loads(result.stdout)):
+                if isinstance(entry, dict):
+                    prefix = f"Embedded{index}:" if index else ""
+                    data.update({prefix + key: value for key, value in entry.items() if key != "SourceFile"})
+        if result.returncode or result.stderr.strip():
+            data["ExtractionWarning"] = result.stderr.strip()[:500] or f"ExifTool terminó con código {result.returncode}"
     except (subprocess.SubprocessError, ValueError, IndexError) as exc:
         data["ExtractionError"] = str(exc)
     data.pop("SourceFile", None)
@@ -157,12 +182,12 @@ def clues(data):
 
 def highlights(data):
     users = set()
+    fields = {key.rsplit(":", 1)[-1].lower().replace("_", ""): value for key, value in data.items()}
     for key, value in data.items():
-        name = key.lower()
-        if any(word in name for word in ("author", "creator", "lastmodifiedby", "owner", "username", "artist")):
+        name = key.rsplit(":", 1)[-1].lower().replace("_", "")
+        if name in ("author", "creator", "lastmodifiedby", "owner", "username", "artist"):
             if isinstance(value, (str, int)) and str(value).strip():
                 users.add(str(value).strip())
-    fields = {key.rsplit(":", 1)[-1].lower().replace("_", ""): value for key, value in data.items()}
     lat = parse_coordinate(fields.get("gpslatitude"), fields.get("gpslatituderef"))
     lon = parse_coordinate(fields.get("gpslongitude"), fields.get("gpslongituderef"))
     if lat is None or lon is None:
@@ -172,7 +197,15 @@ def highlights(data):
             if len(parts) == 2:
                 lat, lon = parse_coordinate(parts[0]), parse_coordinate(parts[1])
     gps = (lat, lon) if lat is not None and lon is not None and -90 <= lat <= 90 and -180 <= lon <= 180 else None
-    return {"users": sorted(users), "gps": gps}
+    device = " ".join(str(fields.get(key, "")).strip() for key in ("make", "model") if fields.get(key)).strip()
+    capture_date = next((str(fields[key]) for key in ("datetimeoriginal", "createdate", "datecreated", "mediacreatedate")
+                         if fields.get(key)), "")
+    software = next((str(fields[key]) for key in ("software", "creatortool", "producer", "application")
+                     if fields.get(key)), "")
+    serial = next((str(fields[key]) for key in ("cameraserialnumber", "bodyserialnumber", "serialnumber", "lensserialnumber")
+                   if fields.get(key)), "")
+    return {"users": sorted(users), "gps": gps, "device": device, "captured_at": capture_date,
+            "software": software, "serial": serial}
 
 
 def parse_coordinate(value, reference=None):
@@ -321,6 +354,13 @@ def run_wappalyzer(url, executable, full=True):
 
 def file_category(item):
     suffix = Path(unquote(urlsplit(item["url"]).path)).suffix.lower()
+    kind = item.get("content_type", "")
+    if kind.startswith("image/"):
+        return "Fotos e imágenes"
+    if kind.startswith("video/"):
+        return "Vídeos"
+    if kind.startswith("audio/"):
+        return "Audio"
     if suffix in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".svg"}:
         return "Fotos e imágenes"
     if suffix in {".mp4", ".mov", ".avi", ".mkv", ".webm"}:
@@ -334,6 +374,13 @@ def file_category(item):
     if suffix in {".zip", ".tar", ".gz", ".7z"}:
         return "Comprimidos"
     return "Otros"
+
+
+def downloadable(url, kind):
+    if kind in ("text/html", "application/xhtml+xml"):
+        return False
+    suffix = Path(unquote(urlsplit(url).path)).suffix.lower()
+    return suffix in EXTENSIONS or kind.startswith(FILE_MIME_PREFIXES) or kind in FILE_MIME_TYPES
 
 
 CATEGORY_DIRS = {"Fotos e imágenes": "imagenes", "Vídeos": "videos", "Audio": "audio",
@@ -507,6 +554,11 @@ def render_html(report, target):
         sections.append(f"<section><h2>{title} <small>{len(values)}</small></h2>{pills(values)}</section>")
     location_rows = "".join(f"<tr><td>{esc(url)}</td><td>{esc(lat)}, {esc(lon)}</td></tr>" for url, (lat, lon) in positions)
     image_count = sum(file_category(item) == "Fotos e imágenes" for item in files)
+    camera_rows = "".join("<tr><td>" + esc(item["url"]) + "</td><td>" + esc(item["highlights"]["device"]) +
+                          "</td><td>" + esc(item["highlights"]["captured_at"]) + "</td><td>" +
+                          esc(item["highlights"]["software"]) + "</td></tr>" for item in files
+                          if any(item["highlights"].get(key) for key in ("device", "captured_at", "software")))
+    sections.append("<section><h2>Dispositivos, fechas y programas</h2><table><tr><th>Archivo</th><th>Dispositivo</th><th>Fecha de captura o creación</th><th>Programa</th></tr>" + camera_rows + "</table></section>")
     sections.append("<section><h2>Posiciones GPS <small>" + str(len(positions)) +
                     "</small></h2><p>Se analizaron " + str(image_count) +
                     " imágenes descargadas. Solo se muestran coordenadas presentes en sus metadatos o en otros archivos descargados.</p>" +
@@ -563,7 +615,11 @@ def render_html(report, target):
                        f"<p><a href='{esc(local)}' download>Descargar copia</a> · SHA-256: <code>{esc(item['sha256'])}</code></p>"
                        f"<p><b>Usuarios:</b> {pills(item['highlights']['users'])} "
                        f"<b>IP:</b> {pills(item['clues']['ips'])} "
-                       f"<b>Hosts:</b> {pills(item['clues']['hostnames'])}</p>"
+                       f"<b>Hosts:</b> {pills(item['clues']['hostnames'])} "
+                       f"<b>Dispositivo:</b> {esc(item['highlights']['device'])} "
+                       f"<b>Fecha:</b> {esc(item['highlights']['captured_at'])} "
+                       f"<b>Programa:</b> {esc(item['highlights']['software'])} "
+                       f"<b>Número de serie:</b> {esc(item['highlights']['serial'])}</p>"
                        f"<table><tr><th>Metadato</th><th>Valor</th></tr>{rows}</table></details>")
     page_list = "".join(f"<li>{esc(url)}</li>" for url in report["pages"])
     error_list = "".join(f"<li>{esc(e['url'])}: {esc(e['error'])}</li>" for e in report["errors"])
@@ -606,7 +662,8 @@ def main():
     interactive = sys.stdin.isatty()
     if sys.stdin.isatty():
         print("\n[1/2] VPN")
-        answer = input("Activa Proton VPN. Pulsa Intro cuando esté conectada (o escribe 'salir'):\n> ").strip().lower()
+        print("\033[1mActiva tu Proton VPN antes del análisis.\033[0m")
+        answer = input("Pulsa Intro cuando esté conectada (o escribe 'salir'):\n> ").strip().lower()
         if answer == "salir":
             print("Análisis cancelado.")
             return
@@ -738,7 +795,7 @@ def main():
         if len(report["sitemap_urls"]) >= 100:
             break
     queue.extend((url, 1) for url in report["sitemap_urls"])
-    while queue and len(report["pages"]) < args.max_pages and len(report["files"]) < args.max_files:
+    while queue and len(report["files"]) < args.max_files:
         url, depth = queue.popleft()
         if url in seen or urlsplit(url).netloc != origin or not robots.can_fetch(USER_AGENT, url):
             continue
@@ -758,7 +815,7 @@ def main():
                 if not final or urlsplit(final).netloc != origin or not robots.can_fetch(USER_AGENT, final):
                     continue
                 kind = response.headers.get_content_type()
-                is_file = Path(unquote(urlsplit(final).path)).suffix.lower() in EXTENSIONS or kind not in ("text/html", "application/xhtml+xml")
+                is_file = downloadable(final, kind)
                 if is_file:
                     max_bytes = args.max_mb * 1024 * 1024
                     if int(response.headers.get("Content-Length", 0)) > max_bytes:
@@ -770,7 +827,7 @@ def main():
                         continue
                     suffix = Path(unquote(urlsplit(final).path)).suffix.lower() or mimetypes.guess_extension(kind) or ".bin"
                     digest = hashlib.sha256(content).hexdigest()
-                    category = file_category({"url": final})
+                    category = file_category({"url": final, "content_type": kind})
                     category_dir = files_dir / CATEGORY_DIRS[category]
                     category_dir.mkdir(parents=True, exist_ok=True)
                     path = category_dir / (digest[:16] + suffix[:12])
@@ -779,8 +836,8 @@ def main():
                     report["files"].append({"url": final, "path": str(path), "bytes": len(content),
                                             "sha256": digest, "content_type": kind, "metadata": data,
                                             "clues": clues(data), "highlights": highlights(data)})
-                else:
-                    if depth > args.max_depth:
+                elif kind in ("text/html", "application/xhtml+xml"):
+                    if depth > args.max_depth or len(report["pages"]) >= args.max_pages:
                         continue
                     body = response.read(2_000_001)
                     if len(body) > 2_000_000:
@@ -799,7 +856,10 @@ def main():
                             if target and urlsplit(target).netloc == origin and target not in seen:
                                 if Path(unquote(urlsplit(target).path)).suffix.lower() in EXPOSURE_EXTENSIONS:
                                     report["exposed_links"].append(target)
-                                queue.append((target, depth + 1))
+                                if Path(unquote(urlsplit(target).path)).suffix.lower() in EXTENSIONS:
+                                    queue.appendleft((target, depth + 1))
+                                else:
+                                    queue.append((target, depth + 1))
         except (HTTPError, URLError, TimeoutError, OSError, ValueError) as exc:
             report["errors"].append({"url": url, "error": str(exc)})
     report["exposed_links"] = sorted(set(report["exposed_links"]))

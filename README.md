@@ -94,7 +94,7 @@ datos/
 <sitio>_informe.html
 ```
 
-El HTML incluye enlaces para abrir o descargar las copias y los datos exportados. Conserva toda la carpeta del proyecto al trasladar el resultado. La sección GPS solo puede mostrar coordenadas de archivos realmente descargados; si una imagen se sirve desde otro host o no contiene GPS, no aparecerá allí. Meta4iseg reconoce también varios atributos de carga diferida de imágenes.
+El HTML incluye enlaces para abrir o descargar las copias y los datos exportados. Conserva toda la carpeta del proyecto al trasladar el resultado. ExifTool extrae etiquetas originales, desconocidas e incrustadas de las imágenes y documentos descargados; el informe resume GPS, dispositivo, fecha, programa y autor, y muestra todas las etiquetas por archivo. El rastreador reconoce imágenes sin extensión mediante su tipo MIME, varios atributos de carga diferida y fondos CSS en la página. La sección GPS solo puede mostrar coordenadas de archivos realmente descargados; si una imagen se sirve desde otro host, es una miniatura sin EXIF o no contiene GPS, no aparecerá allí.
 
 | Opción | Valor inicial | Descripción |
 | --- | ---: | --- |
