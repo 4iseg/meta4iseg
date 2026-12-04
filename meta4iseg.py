@@ -21,7 +21,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit, unquote
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree as ET
 
@@ -31,6 +31,25 @@ EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp",
               ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".txt", ".csv", ".zip"}
 EXPOSURE_EXTENSIONS = {".bak", ".backup", ".old", ".sql", ".env", ".ini", ".conf", ".log", ".pem", ".key"}
 EMAIL_RE = re.compile(r"(?<![\w.+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}(?![\w.-])", re.I)
+
+BANNER = r"""
+  @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+  @                                                         @
+  @   __  __ _____ _____  _    _  _ ___ ____  _____ ____    @
+  @  |  \/  | ____|_   _|/ \  | || |_ _/ ___|| ____/ ___|   @
+  @  | |\/| |  _|   | | / _ \ | || || |\___ \|  _|| |  _    @
+  @  | |  | | |___  | |/ ___ \|__   _| | ___) | |__| |_| |   @
+  @  |_|  |_|_____| |_/_/   \_\  |_||___|____/|_____\____|   @
+  @                                                         @
+  @                  META4ISEG  ·  4ISEG                   @
+  @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+"""
+
+
+def show_banner():
+    color = "\033[1;36m" if sys.stdout.isatty() else ""
+    reset = "\033[0m" if color else ""
+    print(color + BANNER + reset, flush=True)
 
 
 class Links(HTMLParser):
@@ -355,6 +374,7 @@ class SameOriginRedirects(HTTPRedirectHandler):
 
 
 def main():
+    show_banner()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", nargs="?", help="URL inicial de un sitio que tienes permiso para inventariar")
     parser.add_argument("--out", type=Path, default=Path("inventario"))
@@ -363,6 +383,8 @@ def main():
     parser.add_argument("--max-files", type=int, default=100)
     parser.add_argument("--max-mb", type=int, default=25, help="Límite por archivo")
     parser.add_argument("--delay", type=float, default=0.5, help="Pausa entre peticiones, en segundos")
+    parser.add_argument("--ca-bundle", type=Path, help="Archivo PEM de CA confiables para HTTPS")
+    parser.add_argument("--insecure", action="store_true", help="Omitir la comprobación TLS del rastreador (solo para diagnóstico)")
     args = parser.parse_args()
     if sys.stdin.isatty():
         answer = input("Activa tu Proton VPN antes del análisis. Pulsa Intro cuando esté conectada (o escribe 'salir'): ").strip().lower()
@@ -378,14 +400,15 @@ def main():
     start = canonical(args.url)
     if not start or min(args.max_depth, args.max_pages, args.max_files, args.max_mb) < 0 or args.delay < 0:
         parser.error("URL HTTP(S) y límites no negativos requeridos")
-    wappalyzer_executable, install_error = ensure_wappalyzer()
-    if install_error:
-        print(install_error, file=sys.stderr)
+    if args.insecure and args.ca_bundle:
+        parser.error("Usa --ca-bundle o --insecure, no ambos")
+    if args.ca_bundle and not args.ca_bundle.is_file():
+        parser.error(f"No existe el archivo de CA: {args.ca_bundle}")
+    if args.insecure:
+        print("Aviso: la comprobación TLS del rastreador está desactivada; Wappalyzer puede seguir rechazando el certificado.", file=sys.stderr)
     origin = urlsplit(start).netloc
-    args.out.mkdir(parents=True, exist_ok=True)
-    files_dir = args.out / "archivos"
-    files_dir.mkdir(exist_ok=True)
-    opener = build_opener(SameOriginRedirects(origin))
+    context = ssl._create_unverified_context() if args.insecure else ssl.create_default_context(cafile=str(args.ca_bundle) if args.ca_bundle else None)
+    opener = build_opener(SameOriginRedirects(origin), HTTPSHandler(context=context))
     robots = RobotFileParser()
     robots_url = urljoin(start, "/robots.txt")
     robots.set_url(robots_url)
@@ -406,7 +429,15 @@ def main():
         else:
             parser.error(f"No se pudo consultar robots.txt: HTTP {exc.code}")
     except (URLError, OSError, ValueError) as exc:
+        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+            parser.error("No se pudo validar el certificado HTTPS del sitio. Revisa fecha/hora y certificados de Kali; si usas una CA propia, pasa --ca-bundle /ruta/ca.pem. Para diagnóstico, puedes usar --insecure.")
         parser.error(f"No se pudo consultar robots.txt: {exc}")
+    wappalyzer_executable, install_error = ensure_wappalyzer()
+    if install_error:
+        print(install_error, file=sys.stderr)
+    args.out.mkdir(parents=True, exist_ok=True)
+    files_dir = args.out / "archivos"
+    files_dir.mkdir(exist_ok=True)
     queue = deque([(start, 0)])
     seen = set()
     report = {"start_url": start, "pages": [], "files": [], "errors": [], "robots": robots_info,

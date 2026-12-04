@@ -16,6 +16,26 @@
 
 El informe distingue los datos observados de las inferencias y añade una recomendación por hallazgo. Las redes `/24` y los indicios de CDN son orientativos.
 
+Al arrancar muestra un banner de terminal con el nombre de la herramienta:
+
+```text
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+@                    META4ISEG  ·  4ISEG                 @
+@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+```
+
+## Limpiar copias anteriores en Kali
+
+Si ya instalaste versiones previas, descarga y ejecuta el asistente de limpieza **desde fuera de las carpetas antiguas**:
+
+```bash
+cd /tmp
+curl -fL https://raw.githubusercontent.com/4iseg/meta4iseg/main/scripts/reinstalar_kali.sh -o reinstalar_kali.sh
+sudo bash /tmp/reinstalar_kali.sh
+```
+
+El asistente muestra las rutas concretas que va a borrar y exige escribir `BORRAR`. Elimina las copias conocidas de `meta4iseg` y `foquita` en `/home/kali`, sus informes locales y sus entornos virtuales propios en caché; después clona una copia nueva como usuario `kali`. No borra paquetes del sistema ni la caché compartida de Playwright. Si tienes informes que quieras conservar, cópialos antes de confirmar.
+
 ## Instalación en Kali Linux
 
 ```bash
@@ -23,13 +43,15 @@ sudo apt update
 sudo apt install python3 libimage-exiftool-perl dnsutils
 ```
 
-Descarga o clona este repositorio y entra en su carpeta:
+Para una instalación nueva, clona este repositorio desde tu usuario normal `kali` y entra en su carpeta:
 
 ```bash
 git clone https://github.com/4iseg/meta4iseg.git
 cd meta4iseg
 python3 meta4iseg.py
 ```
+
+Evita ejecutarlo como `root`: si lo haces, sus dependencias se instalarán en `/root` y la carpeta de resultados quedará con propietario `root`.
 
 Al iniciarse, Meta4iseg intenta instalar **Wappalyzer Next** en `~/.cache/meta4iseg/venv` si no lo encuentra. También instala el Chromium que necesita Playwright. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja constancia del error.
 
@@ -59,6 +81,10 @@ Para `https://4iseg.com/`, el informe se llamaría `inventario/4iseg_informe.htm
 | `--max-files` | `100` | Máximo de archivos descargados |
 | `--max-mb` | `25` | Límite por archivo en MB |
 | `--delay` | `0.5` | Pausa entre peticiones en segundos |
+| `--ca-bundle` | — | CA en formato PEM para sitios con certificado propio |
+| `--insecure` | desactivado | Omite la validación TLS del rastreador solo para diagnóstico |
+
+Si aparece `CERTIFICATE_VERIFY_FAILED`, comprueba la fecha/hora de Kali y actualiza `ca-certificates`. Cuando la red usa una CA propia, pasa `--ca-bundle /ruta/ca.pem`. `--insecure` permite continuar el rastreo sin validar el certificado, pero Wappalyzer puede seguir rechazándolo; úsalo solo de forma consciente en un entorno autorizado.
 
 ## Alcance y límites
 
