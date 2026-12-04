@@ -117,7 +117,7 @@ class Links(HTMLParser):
 def canonical(url):
     url, _ = urldefrag(url)
     p = urlsplit(url)
-    if p.scheme.lower() not in ("http", "https") or not p.hostname:
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or any(ch.isspace() for ch in p.hostname):
         return None
     port = f":{p.port}" if p.port else ""
     return urlunsplit((p.scheme.lower(), p.hostname.lower() + port, p.path or "/", p.query, ""))
@@ -603,20 +603,41 @@ def main():
     parser.add_argument("--ca-bundle", type=Path, help="Archivo PEM de CA confiables para HTTPS")
     parser.add_argument("--insecure", action="store_true", help="Omitir la comprobación TLS del rastreador (solo para diagnóstico)")
     args = parser.parse_args()
+    interactive = sys.stdin.isatty()
     if sys.stdin.isatty():
-        answer = input("Activa tu Proton VPN antes del análisis. Pulsa Intro cuando esté conectada (o escribe 'salir'): ").strip().lower()
+        print("\n[1/2] VPN")
+        answer = input("Activa Proton VPN. Pulsa Intro cuando esté conectada (o escribe 'salir'):\n> ").strip().lower()
         if answer == "salir":
             print("Análisis cancelado.")
             return
-    if not args.url:
-        if not sys.stdin.isatty():
-            parser.error("Indica una URL al ejecutar sin terminal interactiva")
-        args.url = input("URL del sitio autorizado (incluye https://): ").strip()
+    if min(args.max_depth, args.max_pages, args.max_files, args.max_mb) < 0 or args.delay < 0:
+        parser.error("Los límites y la pausa deben ser no negativos")
+    if interactive and not args.url:
+        print("\n[2/2] Sitio a analizar")
+    while True:
+        if not args.url:
+            if not interactive:
+                parser.error("Indica una URL al ejecutar sin terminal interactiva")
+            try:
+                args.url = input("Escribe el dominio o URL (ejemplo: bnm.iib.unam.mx):\n> ").strip()
+            except EOFError:
+                print("\nAnálisis cancelado: no se recibió una URL.")
+                return
+        candidate = args.url.strip().replace("\\:", ":")
+        if candidate and "://" not in candidate:
+            candidate = "https://" + candidate
+        try:
+            start = canonical(candidate) if candidate else None
+        except ValueError:
+            start = None
+        if start:
+            break
+        if not interactive:
+            parser.error("URL no válida; usa un dominio o una URL HTTP(S)")
+        print("La dirección está vacía o no es válida. Vuelve a escribirla, por ejemplo: https://bnm.iib.unam.mx/")
+        args.url = None
     if not shutil.which("exiftool"):
         parser.error("Falta ExifTool. En Kali: sudo apt update && sudo apt install libimage-exiftool-perl")
-    start = canonical(args.url)
-    if not start or min(args.max_depth, args.max_pages, args.max_files, args.max_mb) < 0 or args.delay < 0:
-        parser.error("URL HTTP(S) y límites no negativos requeridos")
     if args.insecure and args.ca_bundle:
         parser.error("Usa --ca-bundle o --insecure, no ambos")
     if args.ca_bundle and not args.ca_bundle.is_file():

@@ -72,7 +72,7 @@ Con preguntas interactivas:
 python3 meta4iseg.py
 ```
 
-El script te recuerda activar Proton VPN, espera a que confirmes y te pide la URL. **No conecta ni comprueba la VPN automáticamente.** Al finalizar muestra el número de archivos por categoría y de correos encontrados, y pregunta si quieres abrir el informe; **Sí es la opción por defecto**.
+El script te recuerda activar Proton VPN, espera a que confirmes y te pide el sitio. **No conecta ni comprueba la VPN automáticamente.** Puedes escribir `bnm.iib.unam.mx` o la URL completa; si dejas la entrada vacía o escribes una dirección inválida, volverá a preguntarte en lugar de salir. Al finalizar muestra el número de archivos por categoría y de correos encontrados, y pregunta si quieres abrir el informe; **Sí es la opción por defecto**.
 
 Durante el análisis, un indicador animado muestra la fase actual y los segundos transcurridos. La detección completa con Wappalyzer puede tardar hasta 120 segundos; si falla, el script continúa con el rastreo y deja el motivo en el informe y en el resumen final.
 
