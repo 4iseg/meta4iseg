@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inventario docente de archivos públicos y metadatos de un sitio autorizado."""
 import argparse
+import atexit
 import hashlib
 import html
 import ipaddress
@@ -13,6 +14,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import venv
 import zipfile
@@ -50,6 +52,47 @@ def show_banner():
     color = "\033[1;36m" if sys.stdout.isatty() else ""
     reset = "\033[0m" if color else ""
     print(color + BANNER + reset, flush=True)
+
+
+class Progress:
+    """Show the current phase while network calls run in the main thread."""
+    def __init__(self):
+        self.phase = "Preparando análisis"
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.thread = None
+        self.active = False
+
+    def start(self):
+        self.active = True
+        self.started = time.monotonic()
+        if sys.stdout.isatty():
+            self.thread = threading.Thread(target=self._animate, daemon=True)
+            self.thread.start()
+        else:
+            print(self.phase, flush=True)
+
+    def update(self, phase):
+        self.phase = phase
+        if self.active and not sys.stdout.isatty():
+            print(phase, flush=True)
+
+    def _animate(self):
+        frames = "-\\|/"
+        index = 0
+        while not self.done.wait(0.15):
+            seconds = int(time.monotonic() - self.started)
+            print(f"\r\033[K{frames[index % len(frames)]} {self.phase} ({seconds} s)", end="", flush=True)
+            index += 1
+
+    def stop(self):
+        if not self.active:
+            return
+        self.active = False
+        self.done.set()
+        if self.thread:
+            self.thread.join(timeout=1)
+            print("\r\033[K", end="", flush=True)
 
 
 class Links(HTMLParser):
@@ -466,6 +509,10 @@ def main():
     wappalyzer_executable, install_error = ensure_wappalyzer()
     if install_error:
         print(install_error, file=sys.stderr)
+    progress = Progress()
+    progress.start()
+    atexit.register(progress.stop)
+    progress.update("Consultando DNS y TLS")
     project_dir.mkdir(parents=True, exist_ok=True)
     files_dir = project_dir / "archivos"
     files_dir.mkdir(exist_ok=True)
@@ -476,9 +523,11 @@ def main():
               "dns_tls": dns_tls_info(start), "http_headers": {}, "cookies": [], "emails": [],
               "exposed_links": [], "directory_listings": [], "sitemap_urls": [], "findings": []}
     if robots.can_fetch(USER_AGENT, start):
+        progress.update("Analizando tecnologías con Wappalyzer (hasta 120 s)")
         report["wappalyzer"] = run_wappalyzer(start, wappalyzer_executable)
         if install_error:
             report["wappalyzer"]["error"] = install_error
+    progress.update("Leyendo sitemaps")
     sitemap_sources = [canonical(urljoin(start, item["value"])) for item in robots_info["directives"]
                        if item["directive"].lower() == "sitemap"]
     if not sitemap_sources:
@@ -509,6 +558,7 @@ def main():
         url, depth = queue.popleft()
         if url in seen or urlsplit(url).netloc != origin or not robots.can_fetch(USER_AGENT, url):
             continue
+        progress.update(f"Rastreando: {len(report['pages'])} páginas, {len(report['files'])} archivos")
         seen.add(url)
         if len(seen) > 1:
             time.sleep(args.delay)
@@ -571,6 +621,7 @@ def main():
     report["directory_listings"] = sorted(set(report["directory_listings"]))
     report["sitemap_urls"] = sorted(set(report["sitemap_urls"]))
     report["findings"] = summarize_findings(report)
+    progress.update("Generando informe HTML y exportaciones")
     site_name = re.sub(r"[^A-Za-z0-9_-]+", "_", host.split(".")[0]) or "sitio"
     data_dir = project_dir / "datos"
     data_dir.mkdir(exist_ok=True)
@@ -579,6 +630,7 @@ def main():
     (data_dir / "robots.txt").write_text(robots_info["raw"], encoding="utf-8")
     target = project_dir / f"{site_name}_informe.html"
     render_html(report, target)
+    progress.stop()
     counts = {category: 0 for category in ("Fotos e imágenes", "Vídeos", "Audio", "Documentos", "Textos", "Comprimidos", "Otros")}
     for item in report["files"]:
         counts[file_category(item)] += 1
@@ -586,6 +638,9 @@ def main():
     for category, count in counts.items():
         print(f"  {category}: {count}")
     print(f"  Correos encontrados: {len(report['emails'])}")
+    if report["wappalyzer"].get("error"):
+        print(f"  Wappalyzer: {str(report['wappalyzer']['error'])[:240]}")
+    print(f"  Incidencias de rastreo: {len(report['errors'])}")
     print(f"Informe HTML: {target}")
     if sys.stdin.isatty() and input("¿Abrir el informe HTML ahora? [s/N]: ").strip().lower() in ("s", "si", "sí"):
         try:
