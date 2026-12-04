@@ -196,11 +196,11 @@ def proxy_signals(headers):
 def ensure_wappalyzer():
     existing = shutil.which("wappalyzer")
     if existing:
-        return existing, None
+        return existing, ensure_chromium(existing)
     managed = Path.home() / ".cache" / "meta4iseg" / "venv"
     executable = managed / "bin" / "wappalyzer"
     if executable.is_file():
-        return str(executable), None
+        return str(executable), ensure_chromium(str(executable))
     print("Wappalyzer no está instalado. Preparando un entorno aislado para instalarlo...")
     try:
         managed_python = managed / "bin" / "python"
@@ -227,6 +227,39 @@ def ensure_wappalyzer():
         return None, f"No se pudo instalar Wappalyzer: {exc}. Instala python3-venv y comprueba la conexión a Internet."
 
 
+def ensure_chromium(executable):
+    python = Path(executable).resolve().parent / "python"
+    if not python.is_file():
+        return "No se encontró el Python del entorno de Wappalyzer. Reinstala Wappalyzer con pipx o deja que Meta4iseg lo instale."
+    print("Comprobando Chromium para Wappalyzer (se descargará si falta)...", flush=True)
+    try:
+        subprocess.run([str(python), "-m", "playwright", "install", "chromium"],
+                       check=True, timeout=300)
+    except (OSError, subprocess.SubprocessError):
+        return ("No se pudo preparar Chromium para Wappalyzer. Ejecuta como tu usuario habitual: "
+                f"{python} -m playwright install chromium")
+    return None
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def readable_wappalyzer_error(raw):
+    clean = ANSI_RE.sub("", raw or "")
+    lower = clean.lower()
+    if "executable" in lower and "doesn't exist" in lower:
+        return "Chromium no está instalado para esta cuenta de usuario. Meta4iseg intentará instalarlo en la siguiente ejecución; si persiste, consulta el README."
+    if "failed to initialize chromium browser contexts" in lower:
+        return "Wappalyzer no pudo iniciar Chromium. Comprueba la instalación del navegador y sus dependencias; consulta el README."
+    if "certificate" in lower or "ssl" in lower:
+        return "Wappalyzer rechazó el certificado HTTPS del sitio. El rastreo principal puede continuar, pero la detección de tecnologías queda incompleta."
+    for line in clean.splitlines():
+        line = line.strip()
+        if line and not line.startswith(("Traceback", "File ", "^", "~")) and len(line) < 180:
+            return f"Wappalyzer no completó la detección: {line}"
+    return "Wappalyzer no completó la detección de tecnologías; revisa su instalación y vuelve a intentarlo."
+
+
 def run_wappalyzer(url, executable):
     if not executable:
         return {"error": "Wappalyzer no está disponible", "technologies": {}}
@@ -234,12 +267,14 @@ def run_wappalyzer(url, executable):
         result = subprocess.run([executable, "-i", url, "--scan-type", "full", "-w", "1",
                                  "-t", "30", "-oJ"], capture_output=True, text=True, timeout=120)
         if result.returncode:
-            return {"error": result.stderr.strip() or f"código {result.returncode}", "technologies": {}}
+            return {"error": readable_wappalyzer_error(result.stderr), "technologies": {}}
         data = json.loads(result.stdout)
         technologies = data.get(url, data) if isinstance(data, dict) else {}
         return {"technologies": technologies if isinstance(technologies, dict) else {}, "error": None}
+    except subprocess.TimeoutExpired:
+        return {"error": "Wappalyzer tardó más de 120 segundos; la detección se omitió y el rastreo continuó.", "technologies": {}}
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        return {"error": str(exc), "technologies": {}}
+        return {"error": readable_wappalyzer_error(str(exc)), "technologies": {}}
 
 
 def file_category(item):
@@ -377,7 +412,9 @@ def render_html(report, target):
                         "</td><td>" + esc(info.get("version", "")) + "</td><td>" + esc(info.get("confidence", "")) +
                         "</td></tr>" for name, info in sorted(wapp.get("technologies", {}).items()))
     sections.append("<section><h2>Tecnologías detectadas con Wappalyzer</h2>" +
-                    ("<p>" + esc(wapp["error"]) + "</p>" if wapp.get("error") else "") +
+                    ("<div class='notice'><b>Detección no disponible</b><p>" + esc(wapp["error"]) +
+                     "</p><p>El resto del inventario se ha generado igualmente.</p></div>" if wapp.get("error") else
+                     "<p class='muted'>Las tecnologías son indicios detectados por Wappalyzer; revisa la confianza antes de sacar conclusiones.</p>") +
                     "<table><tr><th>Tecnología</th><th>Categoría</th><th>Versión</th><th>Confianza</th></tr>" +
                     tech_rows + "</table></section>")
     dns = report["dns_tls"]
@@ -410,7 +447,7 @@ def render_html(report, target):
                        f"<table><tr><th>Metadato</th><th>Valor</th></tr>{rows}</table></details>")
     page_list = "".join(f"<li>{esc(url)}</li>" for url in report["pages"])
     error_list = "".join(f"<li>{esc(e['url'])}: {esc(e['error'])}</li>" for e in report["errors"])
-    css = "body{font:15px system-ui;margin:0 auto;max-width:1100px;padding:24px;color:#18212b;background:#f7f9fc}h1{margin-bottom:4px}section,details{background:white;border:1px solid #dce3eb;border-radius:9px;padding:16px;margin:12px 0}summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600}small,.muted{color:#667586;font-weight:400}.pill{display:inline-block;background:#e8f1ff;padding:5px 8px;border-radius:20px;margin:3px}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:7px;border-bottom:1px solid #e6ebf0;text-align:left;overflow-wrap:anywhere}th{width:30%}code,li,pre{overflow-wrap:anywhere;white-space:pre-wrap}.stats{font-size:1.15em}"
+    css = "body{font:15px system-ui;margin:0 auto;max-width:1100px;padding:24px;color:#18212b;background:#f7f9fc}h1{margin-bottom:4px}section,details{background:white;border:1px solid #dce3eb;border-radius:9px;padding:16px;margin:12px 0}summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600}small,.muted{color:#667586;font-weight:400}.pill{display:inline-block;background:#e8f1ff;padding:5px 8px;border-radius:20px;margin:3px}.notice{background:#fff7e6;border-left:4px solid #d89500;padding:12px;border-radius:6px}.notice p{margin:6px 0}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:7px;border-bottom:1px solid #e6ebf0;text-align:left;overflow-wrap:anywhere}th{width:30%}code,li,pre{overflow-wrap:anywhere;white-space:pre-wrap}.stats{font-size:1.15em}"
     document = ("<!doctype html><html lang='es'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 f"<title>Meta4iseg · Inventario de exposición web</title><style>{css}</style><main><h1>Meta4iseg · Inventario de exposición web</h1>"
                 f"<p>Sitio: {esc(report['start_url'])}</p><p class='stats'>{len(report['pages'])} páginas · {len(files)} archivos · {len(report['errors'])} incidencias</p>"
@@ -523,10 +560,11 @@ def main():
               "dns_tls": dns_tls_info(start), "http_headers": {}, "cookies": [], "emails": [],
               "exposed_links": [], "directory_listings": [], "sitemap_urls": [], "findings": []}
     if robots.can_fetch(USER_AGENT, start):
-        progress.update("Analizando tecnologías con Wappalyzer (hasta 120 s)")
-        report["wappalyzer"] = run_wappalyzer(start, wappalyzer_executable)
         if install_error:
             report["wappalyzer"]["error"] = install_error
+        else:
+            progress.update("Analizando tecnologías con Wappalyzer (hasta 120 s)")
+            report["wappalyzer"] = run_wappalyzer(start, wappalyzer_executable)
     progress.update("Leyendo sitemaps")
     sitemap_sources = [canonical(urljoin(start, item["value"])) for item in robots_info["directives"]
                        if item["directive"].lower() == "sitemap"]

@@ -53,7 +53,15 @@ python3 meta4iseg.py
 
 Evita ejecutarlo como `root`: si lo haces, sus dependencias se instalarán en `/root` y la carpeta de resultados quedará con propietario `root`.
 
-Al iniciarse, Meta4iseg intenta instalar **Wappalyzer Next** en `~/.cache/meta4iseg/venv` si no lo encuentra. También instala el Chromium que necesita Playwright. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja constancia del error.
+Al iniciarse, Meta4iseg intenta instalar **Wappalyzer Next** en `~/.cache/meta4iseg/venv` si no lo encuentra. Si Wappalyzer ya está instalado con `pipx`, comprueba igualmente que exista el Chromium de **ese mismo entorno** y lo descarga si falta. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja una explicación breve, sin trazas técnicas extensas.
+
+Si Chromium no se puede instalar automáticamente en una instalación `pipx`, ejecútalo como usuario `kali`:
+
+```bash
+/home/kali/.local/share/pipx/venvs/wappalyzer/bin/python -m playwright install chromium
+```
+
+El navegador se guarda en la caché del usuario que ejecuta el comando; instalarlo como `root` no lo deja disponible para `kali`.
 
 ## Uso
 
