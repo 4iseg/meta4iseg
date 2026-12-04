@@ -19,7 +19,6 @@ paths=(
   "$kali_home/meta4iseg"
   "$kali_home/meta4iseg-actual"
   "$kali_home/foquita"
-  "$kali_home/Desktop/meta4iseg"
   "$kali_home/Desktop/meta4iseg-actual"
   "$kali_home/Desktop/foquita"
   "$kali_home/.cache/meta4iseg"

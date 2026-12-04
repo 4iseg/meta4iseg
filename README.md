@@ -34,7 +34,7 @@ curl -fL https://raw.githubusercontent.com/4iseg/meta4iseg/main/scripts/reinstal
 sudo bash /tmp/reinstalar_kali.sh
 ```
 
-El asistente muestra las rutas concretas que va a borrar y exige escribir `BORRAR`. Elimina las copias conocidas de `meta4iseg` y `foquita` en `/home/kali`, sus informes locales y sus entornos virtuales propios en caché; después clona una copia nueva como usuario `kali`. No borra paquetes del sistema ni la caché compartida de Playwright. Si tienes informes que quieras conservar, cópialos antes de confirmar.
+El asistente muestra las rutas concretas que va a borrar y exige escribir `BORRAR`. Elimina las copias conocidas de `meta4iseg` y `foquita` en `/home/kali`, los informes que estén dentro de esas copias y sus entornos virtuales propios en caché; después clona una copia nueva como usuario `kali`. No borra `~/Desktop/meta4iseg`, los paquetes del sistema ni la caché compartida de Playwright. Si tienes informes dentro de una copia antigua que quieras conservar, cópialos antes de confirmar.
 
 ## Instalación en Kali Linux
 
@@ -71,11 +71,24 @@ También puedes pasar la URL directamente:
 python3 meta4iseg.py https://ejemplo-autorizado.com/ --out inventario
 ```
 
-Para `https://4iseg.com/`, el informe se llamaría `inventario/4iseg_informe.html`. Las copias descargadas quedan en `inventario/archivos/`; conserva ambas partes juntas para que funcionen los enlaces de descarga del HTML.
+Por defecto, crea `~/Desktop/meta4iseg/<proyecto>/`. El proyecto toma el nombre del host; también puedes elegirlo con `--project nombre`. Para `https://4iseg.com/`, el informe sería `~/Desktop/meta4iseg/4iseg.com/4iseg_informe.html`.
+
+Dentro de cada proyecto guarda:
+
+```text
+archivos/
+  imagenes/  videos/  audio/  documentos/  textos/  comprimidos/  otros/
+datos/
+  inventario.json  correos.txt  robots.txt
+<sitio>_informe.html
+```
+
+El HTML incluye enlaces para abrir o descargar las copias y los datos exportados. Conserva toda la carpeta del proyecto al trasladar el resultado.
 
 | Opción | Valor inicial | Descripción |
 | --- | ---: | --- |
-| `--out` | `inventario` | Carpeta de resultados |
+| `--out` | `~/Desktop/meta4iseg` | Carpeta base de proyectos |
+| `--project` | Host analizado | Nombre de la subcarpeta del proyecto |
 | `--max-depth` | `3` | Profundidad máxima de enlaces |
 | `--max-pages` | `100` | Máximo de páginas HTML |
 | `--max-files` | `100` | Máximo de archivos descargados |
@@ -84,7 +97,7 @@ Para `https://4iseg.com/`, el informe se llamaría `inventario/4iseg_informe.htm
 | `--ca-bundle` | — | CA en formato PEM para sitios con certificado propio |
 | `--insecure` | desactivado | Omite la validación TLS del rastreador solo para diagnóstico |
 
-Si aparece `CERTIFICATE_VERIFY_FAILED`, comprueba la fecha/hora de Kali y actualiza `ca-certificates`. Cuando la red usa una CA propia, pasa `--ca-bundle /ruta/ca.pem`. `--insecure` permite continuar el rastreo sin validar el certificado, pero Wappalyzer puede seguir rechazándolo; úsalo solo de forma consciente en un entorno autorizado.
+Si aparece `CERTIFICATE_VERIFY_FAILED`, comprueba la fecha/hora de Kali y actualiza `ca-certificates`. Cuando la red usa una CA propia, pasa `--ca-bundle /ruta/ca.pem`. En modo interactivo, el script te preguntará si quieres continuar el rastreo sin validar TLS para ese análisis. También puedes usar `--insecure` explícitamente. Wappalyzer puede seguir rechazando el certificado; la validación TLS sigue activada por defecto.
 
 ## Alcance y límites
 

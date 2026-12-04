@@ -216,6 +216,18 @@ def file_category(item):
     return "Otros"
 
 
+CATEGORY_DIRS = {"Fotos e imágenes": "imagenes", "Vídeos": "videos", "Audio": "audio",
+                 "Documentos": "documentos", "Textos": "textos", "Comprimidos": "comprimidos", "Otros": "otros"}
+
+
+def project_name(host, custom=None):
+    value = custom or host
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", value).strip("._-")
+    if not name or name in (".", ".."):
+        raise ValueError("El nombre del proyecto no es válido")
+    return name
+
+
 def dns_tls_info(url):
     parts = urlsplit(url)
     info = {"addresses": [], "records": {}, "tls": {}, "errors": []}
@@ -338,6 +350,9 @@ def render_html(report, target):
                           ("Listados de directorio observados", report["directory_listings"]),
                           ("URLs anunciadas en sitemaps", report["sitemap_urls"])):
         sections.append(f"<section><h2>{title} <small>{len(values)}</small></h2>{pills(values)}</section>")
+    sections.append("<section><h2>Datos exportados</h2><p><a href='datos/inventario.json' download>Inventario JSON</a> · "
+                    "<a href='datos/correos.txt' download>Correos TXT</a> · "
+                    "<a href='datos/robots.txt' download>robots.txt</a></p></section>")
     finding_rows = "".join(f"<tr><th>{esc(x['area'])}</th><td>{esc(x['evidence'])}</td><td>{esc(x['action'])}</td><td>{esc(x['confidence'])}</td></tr>" for x in report["findings"])
     sections.insert(0, "<section><h2>Hallazgos y acciones</h2><table><tr><th>Área</th><th>Evidencia</th><th>Acción</th><th>Confianza</th></tr>" + finding_rows + "</table></section>")
     details = []
@@ -377,7 +392,9 @@ def main():
     show_banner()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("url", nargs="?", help="URL inicial de un sitio que tienes permiso para inventariar")
-    parser.add_argument("--out", type=Path, default=Path("inventario"))
+    parser.add_argument("--out", type=Path, default=Path.home() / "Desktop" / "meta4iseg",
+                        help="Carpeta base de proyectos (por defecto ~/Desktop/meta4iseg)")
+    parser.add_argument("--project", help="Nombre de la subcarpeta del proyecto; por defecto, el host")
     parser.add_argument("--max-depth", type=int, default=3)
     parser.add_argument("--max-pages", type=int, default=100)
     parser.add_argument("--max-files", type=int, default=100)
@@ -407,36 +424,50 @@ def main():
     if args.insecure:
         print("Aviso: la comprobación TLS del rastreador está desactivada; Wappalyzer puede seguir rechazando el certificado.", file=sys.stderr)
     origin = urlsplit(start).netloc
+    host = urlsplit(start).hostname.removeprefix("www.")
+    try:
+        project_dir = args.out / project_name(host, args.project)
+    except ValueError as exc:
+        parser.error(str(exc))
     context = ssl._create_unverified_context() if args.insecure else ssl.create_default_context(cafile=str(args.ca_bundle) if args.ca_bundle else None)
     opener = build_opener(SameOriginRedirects(origin), HTTPSHandler(context=context))
     robots = RobotFileParser()
     robots_url = urljoin(start, "/robots.txt")
     robots.set_url(robots_url)
     robots_info = {"url": robots_url, "status": "", "raw": "", "directives": []}
-    try:
-        with opener.open(Request(robots_url, headers={"User-Agent": USER_AGENT}), timeout=15) as response:
-            raw = response.read(500_001)
-            if len(raw) > 500_000:
-                parser.error("robots.txt supera el límite de 500 KB")
-            robots_info["raw"] = raw.decode("utf-8", errors="replace")
-            robots_info["status"] = "Disponible"
-            robots_info["directives"] = parse_robots(robots_info["raw"])
-            robots.parse(robots_info["raw"].splitlines())
-    except HTTPError as exc:
-        if exc.code in (404, 410):
-            robots_info["status"] = f"No existe (HTTP {exc.code})"
-            robots.parse([])
-        else:
+    for attempt in range(2):
+        try:
+            with opener.open(Request(robots_url, headers={"User-Agent": USER_AGENT}), timeout=15) as response:
+                raw = response.read(500_001)
+                if len(raw) > 500_000:
+                    parser.error("robots.txt supera el límite de 500 KB")
+                robots_info["raw"] = raw.decode("utf-8", errors="replace")
+                robots_info["status"] = "Disponible"
+                robots_info["directives"] = parse_robots(robots_info["raw"])
+                robots.parse(robots_info["raw"].splitlines())
+            break
+        except HTTPError as exc:
+            if exc.code in (404, 410):
+                robots_info["status"] = f"No existe (HTTP {exc.code})"
+                robots.parse([])
+                break
             parser.error(f"No se pudo consultar robots.txt: HTTP {exc.code}")
-    except (URLError, OSError, ValueError) as exc:
-        if "CERTIFICATE_VERIFY_FAILED" in str(exc):
-            parser.error("No se pudo validar el certificado HTTPS del sitio. Revisa fecha/hora y certificados de Kali; si usas una CA propia, pasa --ca-bundle /ruta/ca.pem. Para diagnóstico, puedes usar --insecure.")
-        parser.error(f"No se pudo consultar robots.txt: {exc}")
+        except (URLError, OSError, ValueError) as exc:
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                if attempt == 0 and not args.insecure and sys.stdin.isatty():
+                    answer = input("El certificado TLS no es de confianza. ¿Continuar sin validarlo solo para este análisis? [s/N]: ").strip().lower()
+                    if answer in ("s", "si", "sí"):
+                        args.insecure = True
+                        opener = build_opener(SameOriginRedirects(origin), HTTPSHandler(context=ssl._create_unverified_context()))
+                        print("Aviso: se continúa sin validar TLS; verifica el certificado antes de confiar en los resultados.", file=sys.stderr)
+                        continue
+                parser.error("No se pudo validar el certificado HTTPS del sitio. Revisa fecha/hora y certificados de Kali; si usas una CA propia, pasa --ca-bundle /ruta/ca.pem.")
+            parser.error(f"No se pudo consultar robots.txt: {exc}")
     wappalyzer_executable, install_error = ensure_wappalyzer()
     if install_error:
         print(install_error, file=sys.stderr)
-    args.out.mkdir(parents=True, exist_ok=True)
-    files_dir = args.out / "archivos"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    files_dir = project_dir / "archivos"
     files_dir.mkdir(exist_ok=True)
     queue = deque([(start, 0)])
     seen = set()
@@ -504,7 +535,10 @@ def main():
                         continue
                     suffix = Path(unquote(urlsplit(final).path)).suffix.lower() or mimetypes.guess_extension(kind) or ".bin"
                     digest = hashlib.sha256(content).hexdigest()
-                    path = files_dir / (digest[:16] + suffix[:12])
+                    category = file_category({"url": final})
+                    category_dir = files_dir / CATEGORY_DIRS[category]
+                    category_dir.mkdir(parents=True, exist_ok=True)
+                    path = category_dir / (digest[:16] + suffix[:12])
                     path.write_bytes(content)
                     data = metadata(path)
                     report["files"].append({"url": final, "path": str(path), "bytes": len(content),
@@ -537,9 +571,13 @@ def main():
     report["directory_listings"] = sorted(set(report["directory_listings"]))
     report["sitemap_urls"] = sorted(set(report["sitemap_urls"]))
     report["findings"] = summarize_findings(report)
-    host = urlsplit(start).hostname.removeprefix("www.")
     site_name = re.sub(r"[^A-Za-z0-9_-]+", "_", host.split(".")[0]) or "sitio"
-    target = args.out / f"{site_name}_informe.html"
+    data_dir = project_dir / "datos"
+    data_dir.mkdir(exist_ok=True)
+    (data_dir / "inventario.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    (data_dir / "correos.txt").write_text("\n".join(report["emails"]) + ("\n" if report["emails"] else ""), encoding="utf-8")
+    (data_dir / "robots.txt").write_text(robots_info["raw"], encoding="utf-8")
+    target = project_dir / f"{site_name}_informe.html"
     render_html(report, target)
     counts = {category: 0 for category in ("Fotos e imágenes", "Vídeos", "Audio", "Documentos", "Textos", "Comprimidos", "Otros")}
     for item in report["files"]:
