@@ -1,8 +1,8 @@
-<p align="center"><img src="assets/banner.png" alt="Foquita: inventario de exposición web" width="100%"></p>
+<p align="center"><img src="assets/banner.png" alt="Meta4iseg: inventario de exposición web" width="100%"></p>
 
-# Foquita
+# Meta4iseg
 
-**Foquita** es una herramienta docente para inventariar la exposición pública de una web autorizada. Recorre páginas del mismo host, descarga los archivos enlazados y crea un informe HTML con evidencias y recomendaciones para reducir la superficie de ataque.
+**Meta4iseg** es una herramienta docente para inventariar la exposición pública de una web autorizada. Recorre páginas del mismo host, descarga los archivos enlazados y crea un informe HTML con evidencias y recomendaciones para reducir la superficie de ataque.
 
 ## Qué recoge
 
@@ -27,18 +27,18 @@ Descarga o clona este repositorio y entra en su carpeta:
 
 ```bash
 git clone https://github.com/4iseg/meta4iseg.git
-cd foquita
-python3 foquita.py
+cd meta4iseg
+python3 meta4iseg.py
 ```
 
-Al iniciarse, Foquita intenta instalar **Wappalyzer Next** en `~/.cache/foquita/venv` si no lo encuentra. También instala el Chromium que necesita Playwright. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja constancia del error.
+Al iniciarse, Meta4iseg intenta instalar **Wappalyzer Next** en `~/.cache/meta4iseg/venv` si no lo encuentra. También instala el Chromium que necesita Playwright. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja constancia del error.
 
 ## Uso
 
 Con preguntas interactivas:
 
 ```bash
-python3 foquita.py
+python3 meta4iseg.py
 ```
 
 El script te recuerda activar Proton VPN, espera a que confirmes y te pide la URL. **No conecta ni comprueba la VPN automáticamente.** Al finalizar muestra el número de archivos por categoría y de correos encontrados, y pregunta si quieres abrir el informe.
@@ -46,7 +46,7 @@ El script te recuerda activar Proton VPN, espera a que confirmes y te pide la UR
 También puedes pasar la URL directamente:
 
 ```bash
-python3 foquita.py https://ejemplo-autorizado.com/ --out inventario
+python3 meta4iseg.py https://ejemplo-autorizado.com/ --out inventario
 ```
 
 Para `https://4iseg.com/`, el informe se llamaría `inventario/4iseg_informe.html`. Las copias descargadas quedan en `inventario/archivos/`; conserva ambas partes juntas para que funcionen los enlaces de descarga del HTML.
@@ -64,4 +64,4 @@ Para `https://4iseg.com/`, el informe se llamaría `inventario/4iseg_informe.htm
 
 Úsala solo en sitios para los que tengas autorización. El rastreo principal se limita al mismo host, respeta `robots.txt`, no adivina rutas ni enumera subdominios. Wappalyzer ejecuta un navegador y puede solicitar recursos externos referenciados por la página.
 
-Las IP, nombres de equipo, autores y posiciones procedentes de metadatos pueden estar obsoletos. La detección de CDN/proxy no demuestra la arquitectura interna. Foquita cubre exposición pública observable; una auditoría completa requiere además revisión manual y pruebas autenticadas. La integración usa [Wappalyzer Next](https://github.com/s0md3v/wappalyzer-next), un proyecto independiente que ejecuta la extensión de Wappalyzer y no representa todas las funciones del producto comercial actual.
+Las IP, nombres de equipo, autores y posiciones procedentes de metadatos pueden estar obsoletos. La detección de CDN/proxy no demuestra la arquitectura interna. Meta4iseg cubre exposición pública observable; una auditoría completa requiere además revisión manual y pruebas autenticadas. La integración usa [Wappalyzer Next](https://github.com/s0md3v/wappalyzer-next), un proyecto independiente que ejecuta la extensión de Wappalyzer y no representa todas las funciones del producto comercial actual.

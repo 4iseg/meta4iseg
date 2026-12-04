@@ -25,7 +25,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree as ET
 
-USER_AGENT = "F o q u i t a / 1.0 (authorized educational inventory)".replace(" ", "")
+USER_AGENT = "Meta4iseg/1.0 (authorized educational inventory)"
 EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".tif", ".tiff", ".bmp", ".svg",
               ".mp4", ".mov", ".avi", ".mkv", ".webm", ".mp3", ".wav", ".ogg",
               ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".txt", ".csv", ".zip"}
@@ -135,7 +135,7 @@ def ensure_wappalyzer():
     existing = shutil.which("wappalyzer")
     if existing:
         return existing, None
-    managed = Path.home() / ".cache" / "foquita" / "venv"
+    managed = Path.home() / ".cache" / "meta4iseg" / "venv"
     executable = managed / "bin" / "wappalyzer"
     if executable.is_file():
         return str(executable), None
@@ -335,7 +335,7 @@ def render_html(report, target):
     error_list = "".join(f"<li>{esc(e['url'])}: {esc(e['error'])}</li>" for e in report["errors"])
     css = "body{font:15px system-ui;margin:0 auto;max-width:1100px;padding:24px;color:#18212b;background:#f7f9fc}h1{margin-bottom:4px}section,details{background:white;border:1px solid #dce3eb;border-radius:9px;padding:16px;margin:12px 0}summary{cursor:pointer;overflow-wrap:anywhere;font-weight:600}small,.muted{color:#667586;font-weight:400}.pill{display:inline-block;background:#e8f1ff;padding:5px 8px;border-radius:20px;margin:3px}table{width:100%;border-collapse:collapse;table-layout:fixed}td,th{padding:7px;border-bottom:1px solid #e6ebf0;text-align:left;overflow-wrap:anywhere}th{width:30%}code,li,pre{overflow-wrap:anywhere;white-space:pre-wrap}.stats{font-size:1.15em}"
     document = ("<!doctype html><html lang='es'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-                f"<title>Inventario de metadatos</title><style>{css}</style><main><h1>Inventario de metadatos</h1>"
+                f"<title>Meta4iseg · Inventario de exposición web</title><style>{css}</style><main><h1>Meta4iseg · Inventario de exposición web</h1>"
                 f"<p>Sitio: {esc(report['start_url'])}</p><p class='stats'>{len(report['pages'])} páginas · {len(files)} archivos · {len(report['errors'])} incidencias</p>"
                 + "".join(sections) + "<h2>Archivos y metadatos completos</h2>" + "".join(details) +
                 "<section><h2>Páginas visitadas</h2><ul>" + page_list + "</ul></section>" +
