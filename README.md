@@ -26,7 +26,7 @@ sudo apt install python3 libimage-exiftool-perl dnsutils
 Descarga o clona este repositorio y entra en su carpeta:
 
 ```bash
-git clone URL_DEL_REPOSITORIO
+git clone https://github.com/4iseg/foquita.git
 cd foquita
 python3 foquita.py
 ```
