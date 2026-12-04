@@ -1,0 +1,7 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+inventario/
+*_informe.html
+.DS_Store

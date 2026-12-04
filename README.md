@@ -1,0 +1,67 @@
+<p align="center"><img src="assets/banner.png" alt="Foquita: inventario de exposición web" width="100%"></p>
+
+# Foquita
+
+**Foquita** es una herramienta docente para inventariar la exposición pública de una web autorizada. Recorre páginas del mismo host, descarga los archivos enlazados y crea un informe HTML con evidencias y recomendaciones para reducir la superficie de ataque.
+
+## Qué recoge
+
+- Archivos públicos enlazados: fotos, vídeo, audio, PDF, documentos Office, textos, comprimidos y otros formatos. Guarda una copia y su SHA-256.
+- Metadatos de ExifTool, incluidos posibles autores, nombres de equipo, direcciones IP y coordenadas GPS.
+- Correos visibles, indicios de listados de directorio y archivos potencialmente sensibles que aparezcan enlazados.
+- `robots.txt` y URLs anunciadas en sitemaps del mismo host.
+- Direcciones DNS, registros CNAME/NS/MX/TXT/CAA cuando está disponible `dig`, y datos básicos del certificado TLS.
+- Cabeceras HTTP, atributos de cookies e indicios de CDN o proxy.
+- Tecnologías detectadas con Wappalyzer Next en modo completo, con categoría, versión y confianza cuando están disponibles.
+
+El informe distingue los datos observados de las inferencias y añade una recomendación por hallazgo. Las redes `/24` y los indicios de CDN son orientativos.
+
+## Instalación en Kali Linux
+
+```bash
+sudo apt update
+sudo apt install python3 libimage-exiftool-perl dnsutils
+```
+
+Descarga o clona este repositorio y entra en su carpeta:
+
+```bash
+git clone URL_DEL_REPOSITORIO
+cd foquita
+python3 foquita.py
+```
+
+Al iniciarse, Foquita intenta instalar **Wappalyzer Next** en `~/.cache/foquita/venv` si no lo encuentra. También instala el Chromium que necesita Playwright. Si falta `python3-venv`, intentará instalarlo mediante `sudo apt-get`. Esta primera preparación necesita conexión a Internet y puede solicitar la contraseña de Kali. Si Wappalyzer falla, el resto del informe se genera y deja constancia del error.
+
+## Uso
+
+Con preguntas interactivas:
+
+```bash
+python3 foquita.py
+```
+
+El script te recuerda activar Proton VPN, espera a que confirmes y te pide la URL. **No conecta ni comprueba la VPN automáticamente.** Al finalizar muestra el número de archivos por categoría y de correos encontrados, y pregunta si quieres abrir el informe.
+
+También puedes pasar la URL directamente:
+
+```bash
+python3 foquita.py https://ejemplo-autorizado.com/ --out inventario
+```
+
+Para `https://4iseg.com/`, el informe se llamaría `inventario/4iseg_informe.html`. Las copias descargadas quedan en `inventario/archivos/`; conserva ambas partes juntas para que funcionen los enlaces de descarga del HTML.
+
+| Opción | Valor inicial | Descripción |
+| --- | ---: | --- |
+| `--out` | `inventario` | Carpeta de resultados |
+| `--max-depth` | `3` | Profundidad máxima de enlaces |
+| `--max-pages` | `100` | Máximo de páginas HTML |
+| `--max-files` | `100` | Máximo de archivos descargados |
+| `--max-mb` | `25` | Límite por archivo en MB |
+| `--delay` | `0.5` | Pausa entre peticiones en segundos |
+
+## Alcance y límites
+
+Úsala solo en sitios para los que tengas autorización. El rastreo principal se limita al mismo host, respeta `robots.txt`, no adivina rutas ni enumera subdominios. Wappalyzer ejecuta un navegador y puede solicitar recursos externos referenciados por la página.
+
+Las IP, nombres de equipo, autores y posiciones procedentes de metadatos pueden estar obsoletos. La detección de CDN/proxy no demuestra la arquitectura interna. Foquita cubre exposición pública observable; una auditoría completa requiere además revisión manual y pruebas autenticadas. La integración usa [Wappalyzer Next](https://github.com/s0md3v/wappalyzer-next), un proyecto independiente que ejecuta la extensión de Wappalyzer y no representa todas las funciones del producto comercial actual.
